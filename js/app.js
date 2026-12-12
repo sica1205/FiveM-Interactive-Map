@@ -64,6 +64,7 @@
   let locked = false;
   let editing = null;
   let pending = null;
+  let movingId = null;
   let selected = null;
   let mapStarted = false;
   let confirmAction = null;
@@ -240,6 +241,17 @@
       return;
     }
 
+    if (movingId != null) {
+      const targetId = movingId;
+      movingId = null;
+      MapView.setMoving(null);
+      Checkpoints.update(targetId, { x: coords.x, y: coords.y });
+      updateLock();
+      render();
+      toast('Checkpoint moved.');
+      return;
+    }
+
     if (Checkpoints.list().length >= 500) {
       toast('Maximum 500 checkpoints reached.');
       return;
@@ -248,6 +260,25 @@
     pending = coords;
     editing = null;
     openDialog();
+  }
+
+  function startMove(id) {
+    if (mode !== 'create' || locked) return;
+    const exists = Checkpoints.list().some(p => p.id === id);
+    if (!exists) return;
+
+    movingId = id;
+    MapView.setMoving(movingId);
+    $('mapHint').textContent = 'Move Mode • Click anywhere on the map to move this checkpoint (Esc to cancel)';
+    toast('Click on the map where you want to place this checkpoint.');
+  }
+
+  function cancelMove(showMsg = false) {
+    if (movingId == null) return;
+    movingId = null;
+    MapView.setMoving(null);
+    updateLock();
+    if (showMsg) toast('Move cancelled.');
   }
 
   function openDialog(id) {
@@ -332,7 +363,16 @@
           MapView.showPopup(
             p,
             mode === 'create' && !locked,
-            openDialog
+            openDialog,
+            mode === 'upload'
+              ? {
+                enabled: true,
+                checked: completed.has(p.id),
+                onToggle: setCompleted
+              }
+              : null,
+            {},
+            startMove
           );
         }
       },
@@ -413,7 +453,7 @@
         Math.min(e.clientY, innerHeight - 105) + 'px';
     });
 
-    btn.onclick = () => {
+btn.onclick = () => {
       hidePointMenu();
 
       const current = row.point;
@@ -423,7 +463,15 @@
           current,
           mode === 'create' && !locked,
           openDialog,
-          true
+          mode === 'upload'
+            ? {
+              enabled: true,
+              checked: completed.has(current.id),
+              onToggle: setCompleted
+            }
+            : null,
+          { autoPan: false },
+          startMove
         );
       });
     };
@@ -637,6 +685,7 @@
   $('fitBtn').onclick = () => MapView.fit();
 
   $('lockBtn').onclick = () => {
+    cancelMove(false);
     locked = !locked;
     updateLock();
     render();
@@ -798,6 +847,7 @@
   };
 
   $('homeBtn').onclick = () => {
+    cancelMove(false);
     const go = () => {
       $('workspace').classList.add('hidden');
       $('home').classList.remove('hidden');

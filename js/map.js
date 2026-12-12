@@ -41,7 +41,7 @@ window.MapView = (() => {
     if (overlay) overlay.setUrl(paths[style]);
   }
 
-  function popupContent(p, editable, onEdit) {
+  function popupContent(p, editable, onEdit, completeCfg, onMove) {
     const wrap = document.createElement('div');
 
     const name = document.createElement('div');
@@ -56,18 +56,57 @@ window.MapView = (() => {
       wrap.append(desc);
     }
 
-    if (editable) {
-      const button = document.createElement('button');
-      button.className = 'popup-edit';
-      button.textContent = 'Edit checkpoint';
+    if (completeCfg?.enabled) {
+      const label = document.createElement('label');
+      label.className = 'popup-check-row';
 
-      button.addEventListener('click', e => {
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'point-check popup-check';
+      checkbox.checked = Boolean(completeCfg.checked);
+
+      const text = document.createElement('span');
+      text.textContent = checkbox.checked ? 'Found / Collected' : 'Mark as found';
+
+      checkbox.addEventListener('change', e => {
         e.stopPropagation();
-        map.closePopup();
-        onEdit(p.id);
+        const isChecked = e.target.checked;
+        text.textContent = isChecked ? 'Found / Collected' : 'Mark as found';
+        completeCfg.onToggle(p.id, isChecked);
       });
 
-      wrap.append(button);
+      label.append(checkbox, text);
+      wrap.append(label);
+    }
+
+    if (editable) {
+      const actions = document.createElement('div');
+      actions.className = 'popup-actions';
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'popup-edit';
+      editBtn.textContent = 'Edit';
+
+      editBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        map.closePopup();
+        onEdit?.(p.id);
+      });
+
+      const moveBtn = document.createElement('button');
+      moveBtn.type = 'button';
+      moveBtn.className = 'popup-move';
+      moveBtn.textContent = 'Move';
+
+      moveBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        map.closePopup();
+        onMove?.(p.id);
+      });
+
+      actions.append(editBtn, moveBtn);
+      wrap.append(actions);
     }
 
     return wrap;
@@ -76,7 +115,7 @@ window.MapView = (() => {
   function checkpointIcon(color, done) {
     return L.divIcon({
       className: '',
-      html: `<div class="checkpoint-pin ${done ? 'checkpoint-done' : ''}" style="background:${color}"></div>`,
+      html: `<div class="checkpoint-pin ${done ? 'checkpoint-done' : ''}" style="background:${color};color:${color}"></div>`,
       iconSize: [22, 22],
       iconAnchor: [11, 11]
     });
@@ -151,23 +190,89 @@ window.MapView = (() => {
     }
   }
 
-  function focus(p) {
-    const marker = markers.get(p.id);
+  const pulseTimers = new Map();
+
+  function pulse(id) {
+    const marker = markers.get(id);
     if (!marker) return;
 
-    map.setView(
-      marker.getLatLng(),
-      Math.max(map.getZoom(), 0),
-      { animate: true }
-    );
+    const el = marker.getElement();
+    const pin = el?.querySelector('.checkpoint-pin');
+    if (!pin) return;
+
+    pin.classList.remove('checkpoint-pulse');
+    // Force reflow so re-clicking the same checkpoint restarts the pulse cleanly.
+    void pin.offsetWidth;
+    pin.classList.add('checkpoint-pulse');
+
+    if (pulseTimers.has(id)) {
+      clearTimeout(pulseTimers.get(id));
+    }
+
+    const timer = setTimeout(() => {
+      pin.classList.remove('checkpoint-pulse');
+      pulseTimers.delete(id);
+    }, 2900);
+
+    pulseTimers.set(id, timer);
   }
 
-  function showPopup(p, editable, onEdit) {
+  function focus(p, onDone) {
     const marker = markers.get(p.id);
     if (!marker) return;
 
-    marker.getPopup().setContent(
-      popupContent(p, editable, onEdit)
+    map.stop();
+
+    const targetZoom = Math.max(map.getZoom(), 0.75);
+    const latlng = marker.getLatLng();
+
+    const sidebarEl = document.getElementById('sidebar');
+    const sidebarOpen =
+      sidebarEl &&
+      !sidebarEl.classList.contains('collapsed') &&
+      window.innerWidth > 580;
+
+    let viewCenter = latlng;
+
+    if (sidebarOpen) {
+      const point = map.project(latlng, targetZoom);
+      const offsetX = Math.min(sidebarEl.offsetWidth * 0.45, 150);
+      viewCenter = map.unproject(
+        point.subtract([offsetX, 0]),
+        targetZoom
+      );
+    }
+
+    map.setView(viewCenter, targetZoom, {
+      animate: true,
+      easeLinearity: 0.25
+    });
+
+    pulse(p.id);
+    onDone?.();
+  }
+
+  let activeMovingId = null;
+
+  function setMoving(id) {
+    activeMovingId = id ?? null;
+
+    for (const [markerId, marker] of markers) {
+      const pin = marker.getElement()?.querySelector('.checkpoint-pin');
+      if (pin) {
+        pin.classList.toggle('checkpoint-moving', markerId === activeMovingId);
+      }
+    }
+  }
+
+  function showPopup(p, editable, onEdit, completeCfg, options = {}, onMove = null) {
+    const marker = markers.get(p.id);
+    if (!marker) return;
+
+    const popup = marker.getPopup();
+    popup.options.autoPan = options.autoPan ?? true;
+    popup.setContent(
+      popupContent(p, editable, onEdit, completeCfg, onMove)
     );
 
     marker.openPopup();
@@ -190,7 +295,7 @@ window.MapView = (() => {
 
   function inBounds(p) {
     return p.x >= 0 && p.x <= 1 &&
-           p.y >= 0 && p.y <= 1;
+      p.y >= 0 && p.y <= 1;
   }
 
   return {
@@ -198,6 +303,8 @@ window.MapView = (() => {
     setStyle,
     render,
     focus,
+    pulse,
+    setMoving,
     showPopup,
     fit,
     refresh,
